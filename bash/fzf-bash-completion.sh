@@ -277,6 +277,12 @@ fzf_bash_completion() {
     local COMPREPLY=
     fzf_bash_completer "$cmd" "$cur" "$prev"
     if [ -n "$COMPREPLY" ]; then
+        # READLINE_POINT is a byte offset into READLINE_LINE (even in UTF-8
+        # locales), but ${#...} and ${var:off:len} count characters. Redo the
+        # insertion math in a byte-based locale so multibyte completions don't
+        # leave the cursor short by (bytes - chars) of the inserted text.
+        local LC_ALL=C
+        line="${READLINE_LINE:0:READLINE_POINT}"
         if [ -n "$raw_cur" ]; then
             line="${line::-${#raw_cur}}"
         fi
