@@ -567,6 +567,9 @@ _fzf_bash_completion_complete() {
         fi
     ) \
     | "$dir_marker"
+
+    # SEP cannot occur in a candidate; the downstream prefix filter strips this line.
+    printf '%s\n' "$_FZF_COMPLETION_SEP"'ouou_filenames='"$compl_filenames"
 }
 
 _fzf_bash_completion_apply_xfilter() {
