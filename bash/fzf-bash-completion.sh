@@ -310,19 +310,100 @@ _fzf_bash_completion_selector() {
             fi
         fi
 
-        local lines=() REPLY
-        while (( ${#lines[@]} < 2 )); do
-            if IFS= read -r; then
-                lines+=( "$REPLY" )
-            elif (( ${#lines[@]} == 1 )); then # only one input
-                printf %s\\n "${lines[0]}" && return
-            else # no input
-                return 1
-            fi
-        done
-        < <( (( ${#lines[@]} )) && printf %s\\n "${lines[@]}"; cat) \
+        _fzf_bash_completion_select_plain() {
+            local lines=() REPLY
+            while (( ${#lines[@]} < 2 )); do
+                if IFS= read -r; then
+                    lines+=( "$REPLY" )
+                elif (( ${#lines[@]} == 1 )); then # only one input
+                    printf %s\\n "${lines[0]}"
+                    return
+                else
+                    return 1
+                fi
+            done
+            < <(printf %s\\n "${lines[@]}"; cat) \
+            FZF_DEFAULT_OPTS="--height $default_height --reverse $FZF_DEFAULT_OPTS $FZF_COMPLETION_OPTS" \
+                "$fzf" -1 -0 --prompt "${FZF_TAB_COMPLETION_PROMPT:-> }$line" \
+                    --nth=2 --with-nth=2,3 -d "$_FZF_COMPLETION_SEP" --ansi --header ''
+        }
+
+        _fzf_bash_completion_filter_wildcards() {
+            local REPLY
+            while IFS= read -r; do
+                [[ "$REPLY" == *"$_FZF_COMPLETION_SEP"1 ]] || printf '%s\n' "$REPLY"
+            done
+        }
+
+        local REPLY
+        IFS= read -r || return 1
+        local first="$REPLY"
+        if [[ "$first" != *"$_FZF_COMPLETION_SEP"1 ]]; then
+            { printf '%s\n' "$first"; cat; } | _fzf_bash_completion_select_plain
+            return
+        fi
+
+        local cache_dir
+        if ! cache_dir="$(mktemp -d "${TMPDIR:-/tmp}/fzf-tab-completion.XXXXXXXX")"; then
+            { printf '%s\n' "$first"; cat; } \
+                | _fzf_bash_completion_filter_wildcards \
+                | _fzf_bash_completion_select_plain
+            return
+        fi
+        trap 'rm -rf -- "$cache_dir"' EXIT
+        local normal_cache="$cache_dir/normal"
+        local all_cache="$cache_dir/all"
+        local mode_cache="$cache_dir/mode"
+        local normal_prompt_cache="$cache_dir/normal-prompt"
+        local wildcard_prompt_cache="$cache_dir/wildcard-prompt"
+        local header_cache="$cache_dir/header"
+
+        local normal_prompt="${FZF_TAB_COMPLETION_PROMPT:-> }$line"
+        local wildcard_prompt="${FZF_TAB_COMPLETION_PROMPT:-> }[wildcard] $line"
+        if ! printf unavailable > "$mode_cache" \
+                || ! printf %s "$normal_prompt" > "$normal_prompt_cache" \
+                || ! printf %s "$wildcard_prompt" > "$wildcard_prompt_cache" \
+                || ! : > "$header_cache"; then
+            { printf '%s\n' "$first"; cat; } \
+                | _fzf_bash_completion_filter_wildcards \
+                | _fzf_bash_completion_select_plain
+            return
+        fi
+
+        local header_action normal_action wildcard_action toggle_action
+        printf -v header_action 'cat %q' "$header_cache"
+        printf -v normal_action 'reload-sync(cat %q)+transform-prompt(cat %q)' \
+            "$normal_cache" "$normal_prompt_cache"
+        printf -v wildcard_action 'reload-sync(cat %q)+transform-prompt(cat %q)' \
+            "$all_cache" "$wildcard_prompt_cache"
+        printf -v toggle_action \
+            'case "$(cat %q 2>/dev/null)" in normal) printf wildcard > %q; printf "%%s\\n" %q;; wildcard) printf normal > %q; printf "%%s\\n" %q;; *) printf "bell\\n";; esac' \
+            "$mode_cache" "$mode_cache" "$wildcard_action" "$mode_cache" "$normal_action"
+
         FZF_DEFAULT_OPTS="--height $default_height --reverse $FZF_DEFAULT_OPTS $FZF_COMPLETION_OPTS" \
-            "$fzf" -1 -0 --prompt "${FZF_TAB_COMPLETION_PROMPT:-> }$line" --nth=2 --with-nth=2,3 -d "$_FZF_COMPLETION_SEP" --ansi \
+            "$fzf" -1 -0 --prompt "$normal_prompt" --nth=2 --with-nth=2,3 \
+                -d "$_FZF_COMPLETION_SEP" --ansi --header '' \
+                --bind "load:transform-header:$header_action" \
+                --bind "ctrl-w:transform:$toggle_action" \
+                < <(
+                    set -o pipefail
+                    { printf '%s\n' "$first"; cat; } \
+                        | tee "$all_cache" \
+                        | _fzf_bash_completion_filter_wildcards \
+                        | tee "$normal_cache"
+                    cache_status=( "${PIPESTATUS[@]}" )
+                    cache_ok=1
+                    for status in "${cache_status[@]}"; do
+                        (( status == 0 )) || cache_ok=0
+                    done
+                    if (( cache_ok )) \
+                            && printf normal > "$mode_cache.tmp" \
+                            && mv "$mode_cache.tmp" "$mode_cache"; then
+                        printf 'ctrl-w: toggle wildcard candidates' > "$header_cache"
+                    else
+                        rm -f -- "$mode_cache.tmp"
+                    fi
+                )
     ) | cut -d "$_FZF_COMPLETION_SEP" -f1
 }
 
@@ -411,7 +492,7 @@ fzf_bash_completer() {
                 printf '%s\n' "$_FZF_COMPLETION_SEP$_fzf_sentinel1$_fzf_sentinel2"
             ) | $_fzf_bash_completion_sed -un "/$_fzf_sentinel1$_fzf_sentinel2/q; p" \
               | _fzf_bash_completion_auto_common_prefix "$raw_cur" \
-              | _fzf_bash_completion_unbuffered_awk '$0!="" && !x[$0]++' '$0 = $0 sep "\x1b[37m" substr($0, 1, len) "\x1b[0m" sep substr($0, len+1)' -vlen="${#raw_cur}" -vsep="$_FZF_COMPLETION_SEP"
+              | _fzf_bash_completion_unbuffered_awk '$0!="" && !x[$0]++' 'wildcard = sub(sep "ouou_wildcard=1$", "", $0); $0 = $0 sep "\x1b[37m" substr($0, 1, len) "\x1b[0m" sep substr($0, len+1) sep wildcard' -vlen="${#raw_cur}" -vsep="$_FZF_COMPLETION_SEP"
         )
         local coproc_pid="$COPROC_PID"
         value="$(_fzf_bash_completion_selector "$1" "$raw_cur" "$3" <&"${COPROC[0]}")"
